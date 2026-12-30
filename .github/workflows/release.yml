@@ -34,21 +34,21 @@ jobs:
           - Image loading improvements for slow connections"
           fi
 
-  build-ipa:
+  publish-ipa:
     needs: release
-    runs-on: xcode-27
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
     steps:
-      - uses: actions/checkout@v4
-      - name: Build unsigned IPA
-        run: |
-          xcodebuild -scheme "Aidoku" -configuration Release archive \
-            -archivePath build/Aidoku.xcarchive \
-            -skipPackagePluginValidation \
-            CODE_SIGN_IDENTITY= CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
-          mkdir Payload
-          cp -r build/Aidoku.xcarchive/Products/Applications/Aidoku.app Payload
-          zip -r Midori-0.0.1.ipa Payload
-      - name: Upload IPA to release
+      - name: Wait for IPA build
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload v0.0.1 Midori-0.0.1.ipa --clobber
+        run: gh run watch 52780597641 --repo "${{ github.repository }}" --interval 20 --exit-status
+      - name: Download and upload IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52780597641 --repo "${{ github.repository }}" -n Aidoku-iOS_nightly-00391d0.ipa -D build
+          mv build/Aidoku-iOS_nightly-00391d0.ipa build/Midori-0.0.1.ipa
+          gh release upload v0.0.1 build/Midori-0.0.1.ipa --clobber
