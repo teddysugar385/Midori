@@ -51,4 +51,4 @@ jobs:
         run: |
           gh run download 52780597641 --repo "${{ github.repository }}" -n Aidoku-iOS_nightly-00391d0.ipa -D build
           mv build/Aidoku-iOS_nightly-00391d0.ipa build/Midori-0.0.1.ipa
-          gh release upload v0.0.1 build/Midori-0.0.1.ipa --clobber
+          gh release upload v0.0.1 build/Midori-0.0.1.ipa --clobber --repo "${{ github.repository }}"
