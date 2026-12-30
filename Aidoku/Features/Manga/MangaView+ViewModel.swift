@@ -704,6 +704,24 @@ extension MangaView.ViewModel {
         listedChapters.filter { keys.contains($0.key) }
     }
 
+    // chapters that can be selected for bulk actions
+    var selectableChapterKeys: Set<String> {
+        Set(listedChapters.compactMap { chapter in
+            if chapter.locked && downloadStatus[chapter.key] != .finished {
+                return nil
+            }
+            return chapter.key
+        })
+    }
+
+    // whether selecting this chapter should queue a download for it
+    func isDownloadable(key: String) -> Bool {
+        let status = downloadStatus[key] ?? .none
+        guard status != .finished, status != .downloading, status != .queued else { return false }
+        guard let chapter = listedChapters.first(where: { $0.key == key }) else { return false }
+        return !chapter.locked
+    }
+
     // mark given chapters as read in coredata
     func markRead(chapters: [AidokuRunner.Chapter]) async {
         // only mark chapters that are readable as read

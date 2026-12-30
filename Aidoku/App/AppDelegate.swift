@@ -176,6 +176,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             let dataLoader: DataLoader = {
                 let config = URLSessionConfiguration.default
                 config.urlCache = nil
+                config.httpMaximumConnectionsPerHost = 8
+                config.timeoutIntervalForRequest = 30
+                config.timeoutIntervalForResource = 120
                 return DataLoader(configuration: config)
             }()
             let dataCache = try? DataCache(name: "app.aidoku.Aidoku.datacache") // disk cache
@@ -187,9 +190,21 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             $0.dataLoader = dataLoader
             $0.dataCachePolicy = .storeOriginalData
             $0.isStoringPreviewsInMemoryCache = false
+            // Show progressively decoded previews while a page is still downloading
+            $0.isProgressiveDecodingEnabled = true
+            $0.dataLoadingQueue = TaskQueue(maxConcurrentOperationCount: 8)
+            $0.imageDecodingQueue = TaskQueue(maxConcurrentOperationCount: 2)
+            $0.imageDecompressingQueue = TaskQueue(maxConcurrentOperationCount: 3)
+            $0.imageProcessingQueue = TaskQueue(maxConcurrentOperationCount: 3)
         }
 
         ImagePipeline.shared = pipeline
+
+#if !targetEnvironment(simulator)
+        if #available(iOS 26.0, *) {
+            DownloadManager.registerBackgroundTasks()
+        }
+#endif
 
         performMigration()
         handleChaptersToBeDeleted()
@@ -219,7 +234,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                     case .cellular, .none:
                         if AppSettings.downloads.downloadOnlyOnWifi.get() {
                             Task {
-                                await DownloadManager.shared.pauseDownloads()
+                                await DownloadManager.shared.pauseDownloads(userInitiated: false)
                             }
                         }
                 }
@@ -253,8 +268,31 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             name: Notification.Name(AppSettings.library.notifyNewChapters.key),
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleSuggestionsNotificationsToggle(_:)),
+            name: Notification.Name(AppSettings.suggestions.notifications.key),
+            object: nil
+        )
 
         return true
+    }
+
+    @objc private func handleSuggestionsNotificationsToggle(_ note: Notification) {
+        let enabled = (note.object as? Bool) ?? AppSettings.suggestions.notifications.get()
+        guard enabled else { return }
+        Task {
+            let granted = await NotificationManager.shared.requestAuthorization()
+            if !granted {
+                await MainActor.run {
+                    AppSettings.suggestions.notifications.set(false)
+                    NotificationCenter.default.post(
+                        name: .init(AppSettings.suggestions.notifications.key),
+                        object: false
+                    )
+                }
+            }
+        }
     }
 
     @objc private func handleNotifyNewChaptersToggle(_ note: Notification) {

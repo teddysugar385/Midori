@@ -345,6 +345,8 @@ extension SettingsView {
             FilterGroupsView()
         } else if key == "Reader.tapZones" {
             TapZonesSelectView()
+        } else if key == ColorCorrectionStore.pageKey {
+            ColorCorrectionView(mangaId: nil, previewImage: nil)
         } else if key == "Reader.upscalingModels" {
             UpscaleModelListView()
         } else if key == "Dictionary.dictionaries" {
@@ -359,6 +361,8 @@ extension SettingsView {
             SettingsTrackingView()
         } else if key == "About" {
             SettingsAboutView()
+        } else if key == AppSettings.suggestions.excludedGenres.key {
+            ExcludedGenresView()
         } else if key == "Insights" {
             InsightsView()
         } else if key == "SourceLists" {

@@ -17,6 +17,7 @@ struct AppSettings {
     static let general = GeneralSettings()
     static let library = LibrarySettings()
     static let reader = ReaderSettings()
+    static let suggestions = SuggestionsSettings()
     static let tracking = TrackingSettings()
 
     private static var keys: [any SettingsDefault] {
@@ -29,6 +30,7 @@ struct AppSettings {
             + general.keys
             + library.keys
             + reader.keys
+            + suggestions.keys
             + tracking.keys
     }
 

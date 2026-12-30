@@ -6,6 +6,7 @@
 //
 
 import AidokuRunner
+@preconcurrency import BackgroundTasks
 import Foundation
 import ZIPFoundation
 
@@ -307,8 +308,8 @@ extension DownloadManager {
         await queue.queue
     }
 
-    func pauseDownloads() async {
-        await queue.pause()
+    func pauseDownloads(userInitiated: Bool = true) async {
+        await queue.pause(userInitiated: userInitiated)
         NotificationCenter.default.post(name: .downloadsPaused, object: nil)
         // Invalidate cache since paused state may affect display
         invalidateDownloadedMangaCache()
@@ -320,6 +321,28 @@ extension DownloadManager {
         // Invalidate cache since resumed state may affect display
         invalidateDownloadedMangaCache()
     }
+
+    /// Resume downloads that were only interrupted by the system or by the network.
+    func resumeIfNeeded() async {
+        await queue.resumeIfNeeded()
+    }
+
+    /// Keep queued downloads running while the app is backgrounded.
+    func activateBackgroundExecution() async {
+        await queue.activateBackgroundExecution()
+    }
+
+#if !targetEnvironment(simulator)
+    @available(iOS 26.0, *)
+    nonisolated static func registerBackgroundTasks() {
+        DownloadQueue.registerBackgroundTaskHandler()
+    }
+
+    @available(iOS 26.0, *)
+    func handleBackgroundTask(_ task: BGContinuedProcessingTask) async {
+        await queue.handleBackgroundTask(task)
+    }
+#endif
 
     func cancelDownload(for chapter: ChapterIdentifier) async {
         await queue.cancelDownload(for: chapter)

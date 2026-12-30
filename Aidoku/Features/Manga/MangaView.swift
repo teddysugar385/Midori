@@ -8,6 +8,7 @@
 import AidokuRunner
 import NukeUI
 import SwiftUI
+import UIKit
 
 struct MangaView: View {
     @StateObject private var viewModel: ViewModel
@@ -17,6 +18,7 @@ struct MangaView: View {
 
     @State private var editMode = EditMode.inactive
     @State private var selectedChapters = Set<String>()
+    @State private var suppressChapterOpenKey: String?
 
     @State private var showingCoverView = false
     @State private var showRemoveAllConfirm = false
@@ -226,6 +228,8 @@ struct MangaView: View {
                         }
                     }
                 } else {
+                    selectedChapters.removeAll()
+                    suppressChapterOpenKey = nil
                     navigationController.setDismissGesturesEnabled(true)
                     UIView.animate(withDuration: 0.3) {
                         navigationController.toolbar.alpha = 0
@@ -365,9 +369,14 @@ extension MangaView {
             downloadStatus: downloadStatus,
             downloadProgress: viewModel.downloadProgress[chapter.key],
             displayMode: viewModel.chapterTitleDisplayMode,
-            isEditing: editMode == .active
+            isEditing: editMode == .active,
+            onLongPress: { beginSelection(with: chapter) }
         ) {
             if editMode == .inactive {
+                if suppressChapterOpenKey == chapter.key {
+                    suppressChapterOpenKey = nil
+                    return
+                }
                 openChapter = chapter
             } else {
                 if selectedChapters.contains(chapter.key) {
@@ -459,6 +468,11 @@ extension MangaView {
         }
 
         Section {
+            Button {
+                beginSelection(with: chapter)
+            } label: {
+                Label(NSLocalizedString("SELECT"), systemImage: "checkmark.circle")
+            }
             if viewModel.readingHistory[chapter.key]?.page != nil {
                 Button {
                     Task {
@@ -591,6 +605,13 @@ extension MangaView {
                 let viewController = SwiftUINavigationViewController(rootView: migrateView)
                 path.present(viewController)
             },
+            findAlternatives: {
+                let view = FindAlternativesView(targets: [
+                    AlternativeTarget(manga: viewModel.manga, reason: .manual)
+                ])
+                let viewController = SwiftUINavigationViewController(rootView: view)
+                path.present(viewController)
+            },
             showShareSheet: showShareSheet(item:),
             removeDownloads: {
                 showRemoveAllConfirm = true
@@ -624,14 +645,13 @@ extension MangaView {
 
         ToolbarItem(placement: .topBarLeading) {
             if editMode == .active {
-                // the downloaded chapters section is selectable too, so it has to be counted here
-                let selectableCount = viewModel.listedChapters.count
-                let allSelected = selectedChapters.count == selectableCount
+                let selectableKeys = viewModel.selectableChapterKeys
+                let allSelected = !selectableKeys.isEmpty && selectableKeys.isSubset(of: selectedChapters)
                 Button {
                     if allSelected {
-                        selectedChapters = Set()
+                        selectedChapters.removeAll()
                     } else {
-                        selectedChapters = Set(viewModel.listedChapters.map { $0.key })
+                        selectedChapters = selectableKeys
                     }
                 } label: {
                     if allSelected {
@@ -640,7 +660,7 @@ extension MangaView {
                         Text(NSLocalizedString("SELECT_ALL"))
                     }
                 }
-                .disabled(selectableCount == 0)
+                .disabled(selectableKeys.isEmpty)
             }
         }
     }
@@ -653,6 +673,10 @@ extension MangaView {
         if editMode == .active {
             ToolbarItem(placement: .bottomBar) {
                 toolbarMarkMenu
+            }
+
+            ToolbarItem(placement: .bottomBar) {
+                toolbarSelectMenu
             }
 
             ToolbarSpacer(.flexible, placement: .bottomBar)
@@ -668,6 +692,7 @@ extension MangaView {
     var toolbar: some View {
         HStack {
             toolbarMarkMenu
+            toolbarSelectMenu
 
             Spacer()
 
@@ -710,15 +735,52 @@ extension MangaView {
         .disabled(selectedChapters.isEmpty)
     }
 
+    var toolbarSelectMenu: some View {
+        Menu {
+            Button {
+                selectedChapters.formUnion(viewModel.selectableChapterKeys.filter { key in
+                    viewModel.readingHistory[key]?.page != -1
+                })
+            } label: {
+                Label(NSLocalizedString("SELECT_UNREAD"), systemImage: "circle")
+            }
+            Button {
+                selectedChapters.formUnion(viewModel.listedChapters.map(\.key).filter { key in
+                    viewModel.isDownloadable(key: key)
+                })
+            } label: {
+                Label(NSLocalizedString("SELECT_UNDOWNLOADED"), systemImage: "arrow.down.circle")
+            }
+            Button {
+                selectedChapters.formUnion(viewModel.listedChapters.compactMap { chapter in
+                    viewModel.downloadStatus[chapter.key] == .finished ? chapter.key : nil
+                })
+            } label: {
+                Label(NSLocalizedString("SELECT_DOWNLOADED"), systemImage: "arrow.down.circle.fill")
+            }
+            if selectionHasGaps() {
+                Button {
+                    selectRange()
+                } label: {
+                    Label(NSLocalizedString("SELECT_RANGE"), systemImage: "arrow.up.and.down")
+                }
+            }
+        } label: {
+            Text(NSLocalizedString("SELECT"))
+        }
+        .disabled(viewModel.listedChapters.isEmpty)
+    }
+
     @ContentBuilder
     var toolbarDownloadButton: some View {
-        let allChaptersQueued = !selectedChapters.contains(where: {
-            viewModel.downloadStatus[$0] != .queued
-        })
-        let allChaptersDownloaded = !selectedChapters.contains(where: {
-            viewModel.downloadStatus[$0] != .finished
-        })
-        if !selectedChapters.isEmpty && allChaptersQueued {
+        let selectedStatuses = selectedChapters.map { viewModel.downloadStatus[$0] ?? .none }
+        let allChaptersActive = !selectedChapters.isEmpty && selectedStatuses.allSatisfy {
+            $0 == .queued || $0 == .downloading
+        }
+        let allChaptersDownloaded = !selectedChapters.isEmpty
+            && selectedStatuses.allSatisfy { $0 == .finished }
+        let downloadChapters = chaptersToDownload(for: selectedChapters)
+        if allChaptersActive {
             Button(NSLocalizedString("CANCEL")) {
                 Task { [selectedChapters] in
                     await DownloadManager.shared.cancelDownloads(for: selectedChapters.map {
@@ -733,24 +795,12 @@ extension MangaView {
                     editMode = .inactive
                 }
             }
-        } else if !selectedChapters.isEmpty && allChaptersDownloaded {
+        } else if allChaptersDownloaded {
             Button(NSLocalizedString("REMOVE")) {
                 showRemoveSelectedConfirm = true
             }
         } else {
             Button(NSLocalizedString("DOWNLOAD")) {
-                let downloadChapters = (viewModel.manga.chapters ?? viewModel.chapters)
-                    .filter { chapter in
-                        let isSelected = selectedChapters.contains(chapter.key)
-                        guard isSelected else { return false }
-                        let isDownloaded = viewModel.downloadStatus[chapter.key] == .finished
-                        let isDownloading = viewModel.downloadStatus[chapter.key] == .downloading
-                        let isQueued = viewModel.downloadStatus[chapter.key] == .queued
-                        guard !isDownloaded, !isDownloading, !isQueued else { return false }
-                        return true
-                    }
-                    .reversed()
-
                 let downloadOnlyOnWifi = AppSettings.downloads.downloadOnlyOnWifi.get()
                 if
                     downloadOnlyOnWifi && Reachability.getConnectionType() == .wifi
@@ -759,18 +809,72 @@ extension MangaView {
                     Task {
                         await DownloadManager.shared.download(
                             manga: viewModel.manga,
-                            chapters: Array(downloadChapters)
+                            chapters: downloadChapters
                         )
+                    }
+                    withAnimation {
+                        editMode = .inactive
                     }
                 } else {
                     showConnectionAlert = true
                 }
-                withAnimation {
-                    editMode = .inactive
-                }
             }
-            .disabled(viewModel.source == nil || viewModel.manga.isLocal() || selectedChapters.isEmpty)
+            .disabled(viewModel.source == nil || viewModel.manga.isLocal() || downloadChapters.isEmpty)
         }
+    }
+
+    func chaptersToDownload(for keys: Set<String>) -> [AidokuRunner.Chapter] {
+        Array(viewModel.listedChapters.reversed().filter { chapter in
+            keys.contains(chapter.key) && viewModel.isDownloadable(key: chapter.key)
+        })
+    }
+}
+
+extension MangaView {
+    func beginSelection(with chapter: AidokuRunner.Chapter) {
+        guard editMode != .active else { return }
+        guard !chapter.locked || viewModel.downloadStatus[chapter.key] == .finished else { return }
+        suppressChapterOpenKey = chapter.key
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        withAnimation {
+            selectedChapters.insert(chapter.key)
+            editMode = .active
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            if suppressChapterOpenKey == chapter.key {
+                suppressChapterOpenKey = nil
+            }
+        }
+    }
+
+    func selectableChaptersInOrder() -> [AidokuRunner.Chapter] {
+        let selectableKeys = viewModel.selectableChapterKeys
+        return viewModel.listedChapters.filter { selectableKeys.contains($0.key) }
+    }
+
+    func selectionHasGaps() -> Bool {
+        let keys = selectableChaptersInOrder().map(\.key)
+        guard
+            let first = keys.firstIndex(where: { selectedChapters.contains($0) }),
+            let last = keys.lastIndex(where: { selectedChapters.contains($0) }),
+            first < last
+        else {
+            return false
+        }
+        return (first...last).contains { !selectedChapters.contains(keys[$0]) }
+    }
+
+    func selectRange() {
+        let keys = selectableChaptersInOrder().map(\.key)
+        guard
+            let first = keys.firstIndex(where: { selectedChapters.contains($0) }),
+            let last = keys.lastIndex(where: { selectedChapters.contains($0) }),
+            first < last
+        else {
+            return
+        }
+        selectedChapters.formUnion(keys[first...last])
     }
 }
 
@@ -831,6 +935,7 @@ private struct ChapterCellView<T: View>: View, Equatable {
     let displayMode: ChapterTitleDisplayMode
     let isEditing: Bool
 
+    var onLongPress: (() -> Void)?
     var onPressed: (() -> Void)?
     var contextMenu: (() -> T)?
 
@@ -860,6 +965,12 @@ private struct ChapterCellView<T: View>: View, Equatable {
                 view
             }
             .tint(.primary)
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.4)
+                    .onEnded { _ in
+                        onLongPress?()
+                    }
+            )
             .contextMenu {
                 if !locked {
                     contextMenu?()
@@ -894,6 +1005,7 @@ private struct RightNavbarButton: View, Equatable {
     let downloadUnread: (Int?) -> Void
     let editCategories: () -> Void
     let migrate: () -> Void
+    let findAlternatives: () -> Void
     let showShareSheet: (URL) -> Void
     let removeDownloads: () -> Void
 
@@ -908,6 +1020,7 @@ private struct RightNavbarButton: View, Equatable {
         downloadUnread: @escaping (Int?) -> Void,
         editCategories: @escaping () -> Void,
         migrate: @escaping () -> Void,
+        findAlternatives: @escaping () -> Void,
         showShareSheet: @escaping (URL) -> Void,
         removeDownloads: @escaping () -> Void,
         editMode: Binding<EditMode>
@@ -927,6 +1040,7 @@ private struct RightNavbarButton: View, Equatable {
         self.downloadUnread = downloadUnread
         self.editCategories = editCategories
         self.migrate = migrate
+        self.findAlternatives = findAlternatives
         self.showShareSheet = showShareSheet
         self.removeDownloads = removeDownloads
 
@@ -986,6 +1100,11 @@ private struct RightNavbarButton: View, Equatable {
                         }
                     } label: {
                         Label(NSLocalizedString("SELECT_CHAPTERS"), systemImage: "checkmark.circle")
+                    }
+                    Button {
+                        findAlternatives()
+                    } label: {
+                        Label(NSLocalizedString("FIND_ALTERNATIVES"), systemImage: "magnifyingglass")
                     }
                     if bookmarked {
                         if hasCategories {

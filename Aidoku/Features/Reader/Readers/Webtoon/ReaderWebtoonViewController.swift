@@ -865,6 +865,15 @@ extension ReaderWebtoonViewController {
 
 // MARK: - Reader Delegate
 extension ReaderWebtoonViewController: ReaderReaderDelegate {
+    var currentPageImage: UIImage? {
+        for case let node as ReaderWebtoonPageNode in collectionNode.visibleNodes {
+            if let image = node.currentImageForPreview {
+                return image
+            }
+        }
+        return nil
+    }
+
     func moveLeft() {
         let offset = CGPoint(
             x: collectionNode.contentOffset.x,
@@ -1035,7 +1044,8 @@ extension ReaderWebtoonViewController: ASCollectionDataSource {
                     source: self.viewModel.source,
                     page: page,
                     temporaryPageStore: temporaryPageStore,
-                    pillarboxLayoutState: self.pillarboxLayoutState
+                    pillarboxLayoutState: self.pillarboxLayoutState,
+                    mangaId: self.viewModel.manga.identifier
                 )
                 cell.delegate = self
                 if #available(iOS 18.0, *) {

@@ -19,6 +19,7 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
     let page: Page
     let temporaryPageStore: ReaderTemporaryPageStore
     let pillarboxLayoutState: ReaderPillarboxLayoutState
+    let mangaId: MangaIdentifier?
 
     weak var delegate: ReaderWebtoonViewController?
 
@@ -56,6 +57,15 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
 
     private var currentImageRequest: ImageRequest?
 
+    // MARK: - Color correction properties
+    private let colorCorrectionOverlay = ColorCorrectionOverlayView()
+    private var displayImage: UIImage?
+    private var gifData: Data?
+    private var colorCorrectionSettings = ColorCorrectionSettings()
+    private var colorCorrectionUsesOverlay = false
+    private var colorCorrectionGeneration = 0
+    private var colorCorrectionRefreshTask: Task<Void, Never>?
+
     var pillarbox = UserDefaults.standard.bool(forKey: "Reader.pillarbox")
     var pillarboxAmount = CGFloat(UserDefaults.standard.double(forKey: "Reader.pillarboxAmount"))
     var pillarboxOrientation = UserDefaults.standard.string(forKey: "Reader.pillarboxOrientation")
@@ -89,12 +99,14 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
         source: AidokuRunner.Source?,
         page: Page,
         temporaryPageStore: ReaderTemporaryPageStore,
-        pillarboxLayoutState: ReaderPillarboxLayoutState
+        pillarboxLayoutState: ReaderPillarboxLayoutState,
+        mangaId: MangaIdentifier? = nil
     ) {
         self.source = source
         self.page = page
         self.temporaryPageStore = temporaryPageStore
         self.pillarboxLayoutState = pillarboxLayoutState
+        self.mangaId = mangaId
         super.init()
 
         automaticallyManagesSubnodes = true
@@ -116,11 +128,18 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
         addObserver(forName: UIApplication.didReceiveMemoryWarningNotification.rawValue) { [weak self] _ in
             self?.handleMemoryWarning()
         }
+        addObserver(forName: .readerColorCorrection) { [weak self] _ in
+            self?.scheduleColorCorrectionRefresh()
+        }
+        addObserver(forName: .NSProcessInfoPowerStateDidChange) { [weak self] _ in
+            self?.scheduleColorCorrectionRefresh()
+        }
     }
 
     deinit {
         cancelLiveTextAnalysis()
         cancelDictionaryTextAnalysis()
+        colorCorrectionRefreshTask?.cancel()
     }
 
     override func layout() {
@@ -143,7 +162,13 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
 
     override func didEnterVisibleState() {
         super.didEnterVisibleState()
+        updateImageTaskPriority()
         displayPage()
+    }
+
+    override func didExitVisibleState() {
+        super.didExitVisibleState()
+        updateImageTaskPriority()
     }
 
     override func didEnterDisplayState() {
@@ -309,6 +334,12 @@ extension ReaderWebtoonPageNode {
         imageProcessingTask = nil
     }
 
+    /// Prioritizes the image request of visible pages over offscreen preloading.
+    private func updateImageTaskPriority() {
+        guard let imageTask, imageTask.state == .running else { return }
+        imageTask.priority = isVisible ? .high : .low
+    }
+
     func loadPage() async {
         guard image == nil, text == nil, !Task.isCancelled else { return }
 
@@ -318,7 +349,9 @@ extension ReaderWebtoonPageNode {
         progressNode.isUserInteractionEnabled = false
 
         if let image = page.image {
+            gifData = nil
             self.image = image
+            await prepareColorCorrection(for: image)
             if isNodeLoaded {
                 displayPage()
             }
@@ -386,14 +419,17 @@ extension ReaderWebtoonPageNode {
             completion: { _ in }
         )
         self.imageTask = imageTask
+        updateImageTaskPriority()
 
         do {
             let response = try await imageTask.response
             guard !Task.isCancelled else { return }
+            gifData = response.container.type == .gif ? response.container.data : nil
             image = response.image
-            if response.container.type == .gif, let data = response.container.data {
-                imageNode.animate(withGIFData: data)
+            if let gifData {
+                imageNode.animate(withGIFData: gifData)
             }
+            await prepareColorCorrection(for: response.image)
             if isNodeLoaded {
                 displayPage()
             }
@@ -413,10 +449,12 @@ extension ReaderWebtoonPageNode {
                             guard !Task.isCancelled else { return }
 
                             if let result {
+                                self.gifData = result.type == .gif ? result.data : nil
                                 self.image = result.image
-                                if result.type == .gif, let data = result.data {
+                                if let data = self.gifData {
                                     self.imageNode.animate(withGIFData: data)
                                 }
+                                await self.prepareColorCorrection(for: result.image)
                                 if self.isNodeLoaded {
                                     self.displayPage()
                                 }
@@ -449,7 +487,11 @@ extension ReaderWebtoonPageNode {
         // check cache
         if ImagePipeline.shared.cache.containsCachedImage(for: request) {
             let imageContainer = ImagePipeline.shared.cache.cachedImage(for: request)
+            gifData = nil
             image = imageContainer?.image
+            if let image {
+                await prepareColorCorrection(for: image)
+            }
             if isNodeLoaded {
                 displayPage()
             }
@@ -493,7 +535,9 @@ extension ReaderWebtoonPageNode {
         guard !Task.isCancelled, let image else { return }
 
         ImagePipeline.shared.cache.storeCachedImage(ImageContainer(image: image), for: request)
+        gifData = nil
         self.image = image
+        await prepareColorCorrection(for: image)
         if isNodeLoaded {
             displayPage()
         }
@@ -524,7 +568,11 @@ extension ReaderWebtoonPageNode {
 
         if let image {
             progressNode.isHidden = true
-            imageNode.image = image
+            let imageToDisplay = displayImage ?? image
+            if imageNode.image !== imageToDisplay {
+                imageNode.image = imageToDisplay
+            }
+            applyColorCorrectionOverlay()
 
             Task { @MainActor in
                 imageNode.isUserInteractionEnabled = true
@@ -562,8 +610,18 @@ extension ReaderWebtoonPageNode {
     }
 
     private func clearDisplayedImage() {
+        colorCorrectionRefreshTask?.cancel()
+        colorCorrectionRefreshTask = nil
+        colorCorrectionGeneration += 1
+        displayImage = nil
+        gifData = nil
+        colorCorrectionSettings = ColorCorrectionSettings()
+        colorCorrectionUsesOverlay = false
         imageNode.reset()
         image = nil
+        Task { @MainActor [weak self] in
+            self?.colorCorrectionOverlay.apply(settings: ColorCorrectionSettings())
+        }
     }
 
     private func transition() {
@@ -717,6 +775,106 @@ extension ReaderWebtoonPageNode {
     func setDictionaryOverlayInteractionMode(_ mode: DictionaryOverlayInteractionMode) {
         dictionaryOverlayController.interactionMode = mode
         renderDictionaryOverlaysIfNeeded()
+    }
+}
+
+// MARK: - Color Correction
+extension ReaderWebtoonPageNode {
+    var currentImageForPreview: UIImage? {
+        imageNode.image == nil ? nil : image
+    }
+
+    private func prepareColorCorrection(for image: UIImage) async {
+        let settings = ColorCorrectionStore.effectiveSettings(for: mangaId)
+        let useOverlay = !settings.isDefault && (ProcessInfo.processInfo.isLowPowerModeEnabled || gifData != nil)
+        let shouldFilter = !settings.isDefault && !useOverlay
+        colorCorrectionSettings = settings
+        colorCorrectionUsesOverlay = useOverlay
+        colorCorrectionGeneration += 1
+        let generation = colorCorrectionGeneration
+
+        if shouldFilter {
+            let rendered = await Task.detached(priority: .userInitiated) {
+                ColorCorrectionRenderer.shared.filteredImage(image, settings: settings)
+            }.value
+            guard generation == colorCorrectionGeneration, self.image === image else { return }
+            displayImage = rendered
+        } else {
+            displayImage = nil
+        }
+    }
+
+    private func scheduleColorCorrectionRefresh() {
+        colorCorrectionRefreshTask?.cancel()
+        colorCorrectionRefreshTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.refreshColorCorrection()
+        }
+    }
+
+    @MainActor
+    private func refreshColorCorrection() async {
+        guard let image else { return }
+        let settings = ColorCorrectionStore.effectiveSettings(for: mangaId)
+        let useOverlay = !settings.isDefault && (ProcessInfo.processInfo.isLowPowerModeEnabled || gifData != nil)
+        let shouldFilter = !settings.isDefault && !useOverlay
+        let settingsChanged = settings != colorCorrectionSettings
+        let overlayChanged = useOverlay != colorCorrectionUsesOverlay
+
+        guard settingsChanged || overlayChanged else {
+            applyColorCorrectionOverlay()
+            return
+        }
+
+        let wasShowingFilteredImage = displayImage != nil
+        colorCorrectionSettings = settings
+        colorCorrectionUsesOverlay = useOverlay
+        colorCorrectionGeneration += 1
+        let generation = colorCorrectionGeneration
+
+        if shouldFilter {
+            let rendered = await Task.detached(priority: .userInitiated) {
+                ColorCorrectionRenderer.shared.filteredImage(image, settings: settings)
+            }.value
+            guard generation == colorCorrectionGeneration, self.image === image else { return }
+            displayImage = rendered
+            if isNodeLoaded, imageNode.image != nil {
+                imageNode.image = rendered
+            }
+            applyColorCorrectionOverlay()
+        } else {
+            displayImage = nil
+            if wasShowingFilteredImage, isNodeLoaded, imageNode.image != nil {
+                imageNode.image = image
+            }
+            applyColorCorrectionOverlay()
+        }
+    }
+
+    private func applyColorCorrectionOverlay() {
+        let settings = colorCorrectionUsesOverlay ? colorCorrectionSettings : ColorCorrectionSettings()
+        Task { @MainActor [weak self] in
+            guard let self, self.isNodeLoaded else { return }
+            let view = self.imageNode.view
+            self.ensureColorCorrectionOverlay(in: view)
+            self.colorCorrectionOverlay.apply(settings: settings)
+        }
+    }
+
+    @MainActor
+    private func ensureColorCorrectionOverlay(in view: UIView) {
+        guard colorCorrectionOverlay.superview !== view else { return }
+        colorCorrectionOverlay.removeFromSuperview()
+        colorCorrectionOverlay.translatesAutoresizingMaskIntoConstraints = false
+        colorCorrectionOverlay.isUserInteractionEnabled = false
+        view.addSubview(colorCorrectionOverlay)
+        NSLayoutConstraint.activate([
+            colorCorrectionOverlay.topAnchor.constraint(equalTo: view.topAnchor),
+            colorCorrectionOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            colorCorrectionOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            colorCorrectionOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
     }
 }
 

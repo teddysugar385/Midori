@@ -36,11 +36,20 @@ actor DownloadTask: Identifiable {
 
     private(set) var running: Bool = false
 
-    private static let maxConcurrentPageTasks = 5
+    private static let maxConcurrentPageTasks = 8
 
     private static let maxPageRetries = 3
     private static let retryBaseDelay: TimeInterval = 1
     private static let maxRetryDelay: TimeInterval = 60
+
+    private static let downloadSession: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.urlCache = nil
+        configuration.httpMaximumConnectionsPerHost = 8
+        configuration.timeoutIntervalForRequest = 30
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration)
+    }()
 
     enum DownloadError: Error {
         case pageProcessorFailed
@@ -215,8 +224,26 @@ extension DownloadTask {
     /// name its page rather than be inferred from how many have completed.
     struct PageDownloadResult {
         let page: NetworkPage
-        let data: Data?
-        let targetPath: URL?
+        let succeeded: Bool
+    }
+
+    /// The number of pages to request concurrently, adjusted for the source, network and power state.
+    private nonisolated static func concurrentPageLimit(for source: AidokuRunner.Source) -> Int {
+        let sourceLimit = max(
+            1,
+            min(source.config?.maximumParallelRequests ?? maxConcurrentPageTasks, maxConcurrentPageTasks)
+        )
+        if ProcessInfo.processInfo.isLowPowerModeEnabled {
+            return min(sourceLimit, 3)
+        }
+        switch Reachability.getConnectionType() {
+            case .wifi:
+                return sourceLimit
+            case .cellular:
+                return min(sourceLimit, 4)
+            case .none:
+                return min(sourceLimit, 2)
+        }
     }
 
     // perform download
@@ -291,31 +318,34 @@ extension DownloadTask {
         }
 
         if AppSettings.downloads.parallel.get() {
-            // download pages from the network concurrently
+            // download pages from the network concurrently, keeping a full window of requests in flight
             await withTaskGroup(of: PageDownloadResult.self) { taskGroup in
-                let groupSize = max(1, min(source.config?.maximumParallelRequests ?? Self.maxConcurrentPageTasks, Self.maxConcurrentPageTasks))
-                for pageGroup in networkPages.chunked(into: groupSize) {
-                    for page in pageGroup {
+                let groupSize = Self.concurrentPageLimit(for: source)
+                var nextIndex = 0
+                let initialCount = min(groupSize, networkPages.count)
+                for _ in 0..<initialCount {
+                    let page = networkPages[nextIndex]
+                    nextIndex += 1
+                    taskGroup.addTask {
+                        await self.downloadPage(page, source: source, tmpDirectory: tmpDirectory)
+                    }
+                }
+                while let result = await taskGroup.next() {
+                    guard tmpDirectory.exists else {
+                        // download was cancelled, stop processing
+                        taskGroup.cancelAll()
+                        return
+                    }
+                    await self.incrementProgress(
+                        for: download.chapterIdentifier,
+                        failedPage: result.succeeded ? nil : result.page.pageNumber
+                    )
+                    if nextIndex < networkPages.count {
+                        let page = networkPages[nextIndex]
+                        nextIndex += 1
                         taskGroup.addTask {
                             await self.downloadPage(page, source: source, tmpDirectory: tmpDirectory)
                         }
-                    }
-                    for await result in taskGroup {
-                        guard tmpDirectory.exists else {
-                            // download was cancelled, stop processing
-                            return
-                        }
-                        if let data = result.data, let path = result.targetPath {
-                            do {
-                                try data.write(to: path)
-                            } catch {
-                                LogManager.logger.error("Error writing downloaded image: \(error)")
-                            }
-                        }
-                        await self.incrementProgress(
-                            for: download.chapterIdentifier,
-                            failedPage: result.data == nil ? result.page.pageNumber : nil
-                        )
                     }
                 }
             }
@@ -327,16 +357,9 @@ extension DownloadTask {
                     // download was cancelled, stop processing
                     return
                 }
-                if let data = result.data, let path = result.targetPath {
-                    do {
-                        try data.write(to: path)
-                    } catch {
-                        LogManager.logger.error("Error writing downloaded image: \(error)")
-                    }
-                }
                 await self.incrementProgress(
                     for: download.chapterIdentifier,
-                    failedPage: result.data == nil ? page.pageNumber : nil
+                    failedPage: result.succeeded ? nil : page.pageNumber
                 )
             }
         }
@@ -347,8 +370,8 @@ extension DownloadTask {
         }
     }
 
-    // fetch a single page's data
-    private func downloadPage(
+    // fetch a single page's data and write it to disk
+    private nonisolated func downloadPage(
         _ page: NetworkPage,
         source: AidokuRunner.Source,
         tmpDirectory: URL
@@ -359,9 +382,6 @@ extension DownloadTask {
         )
 
         let result = await self.fetchPageData(for: urlRequest, tmpDirectory: tmpDirectory)
-
-        var resultData: Data?
-        var resultPath: URL?
 
         if source.features.processesPages {
             let image = result.flatMap { PlatformImage(data: $0.0) } ?? .mangaPlaceholder
@@ -394,25 +414,34 @@ extension DownloadTask {
                 guard let newImage else {
                     throw DownloadError.pageProcessorFailed
                 }
-                resultData = newImage.pngData()
-                resultPath = page.targetPath.appendingPathExtension("png")
+                guard let data = newImage.pngData() else {
+                    return .init(page: page, succeeded: false)
+                }
+                try data.write(to: page.targetPath.appendingPathExtension("png"))
+                return .init(page: page, succeeded: true)
             } catch {
                 LogManager.logger.error("Error processing image: \(error)")
+                return .init(page: page, succeeded: false)
             }
         } else if let (data, res) = result {
-            let fileExtention = self.guessFileExtension(response: res, defaultValue: "png")
-            resultData = data
-            resultPath = page.targetPath.appendingPathExtension(fileExtention)
+            let fileExtension = self.guessFileExtension(response: res, defaultValue: "png")
+            do {
+                try data.write(to: page.targetPath.appendingPathExtension(fileExtension))
+                return .init(page: page, succeeded: true)
+            } catch {
+                LogManager.logger.error("Error writing downloaded image: \(error)")
+                return .init(page: page, succeeded: false)
+            }
         }
 
-        return .init(page: page, data: resultData, targetPath: resultPath)
+        return .init(page: page, succeeded: false)
     }
 
     // fetch page data, retrying on any non-2xx HTTP response or network error
-    private func fetchPageData(for urlRequest: URLRequest, tmpDirectory: URL) async -> (Data, URLResponse)? {
+    private nonisolated func fetchPageData(for urlRequest: URLRequest, tmpDirectory: URL) async -> (Data, URLResponse)? {
         var attempt = 0
         while true {
-            let result = try? await URLSession.shared.data(for: urlRequest)
+            let result = try? await Self.downloadSession.data(for: urlRequest)
 
             // response was okay, bail out
             if let result, self.isSuccessResponse(result.1) {
@@ -524,7 +553,7 @@ extension DownloadTask {
                     let source = await SourceManager.shared.source(for: download.chapterIdentifier.sourceKey)
                 {
                     let request = await source.getModifiedImageRequest(url: coverUrl, context: nil)
-                    let result = try? await URLSession.shared.data(for: request)
+                    let result = try? await Self.downloadSession.data(for: request)
                     if let data = result?.0, self.isSuccessResponse(result?.1) {
                         try? data.write(to: coverPath)
                     }

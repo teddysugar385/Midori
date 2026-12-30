@@ -11,6 +11,7 @@ struct ReaderSettingsView: View {
     let mangaId: MangaIdentifier
     let reader: ReaderViewController.Reader
     let chapterLanguage: String?
+    let previewImage: UIImage?
 
     @State private var sourceLanguageCodes: [String] = []
     @State private var sourceLanguageTitles: [String] = []
@@ -37,10 +38,16 @@ struct ReaderSettingsView: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    init(mangaId: MangaIdentifier, reader: ReaderViewController.Reader, chapterLanguage: String?) {
+    init(
+        mangaId: MangaIdentifier,
+        reader: ReaderViewController.Reader,
+        chapterLanguage: String?,
+        previewImage: UIImage? = nil
+    ) {
         self.mangaId = mangaId
         self.reader = reader
         self.chapterLanguage = chapterLanguage
+        self.previewImage = previewImage
 
         self._readingMode = State(
             initialValue: UserDefaults.standard.string(forKey: "Reader.readingMode.\(mangaId)")
@@ -62,6 +69,14 @@ struct ReaderSettingsView: View {
         PlatformNavigationStack {
             List {
                 generalSection
+
+                if reader != .text {
+                    Section {
+                        NavigationLink(destination: ColorCorrectionView(mangaId: mangaId, previewImage: previewImage)) {
+                            Text(NSLocalizedString("COLOR_CORRECTION"))
+                        }
+                    }
+                }
 
                 if #available(iOS 18.0, *), reader != .text {
                     dictionarySection

@@ -72,6 +72,14 @@ enum Settings {
                     inlineTitle: true,
                     icon: .system(name: "book.fill", color: "green")
                 ))
+            ),
+            .init(
+                title: NSLocalizedString("SUGGESTIONS"),
+                value: .page(.init(
+                    items: suggestionsSettings,
+                    inlineTitle: true,
+                    icon: .system(name: "sparkles", color: "purple")
+                ))
             )
         ] + {
             if #available(iOS 18.0, *) {
@@ -206,6 +214,41 @@ extension Settings {
                 )
             ]))
         )
+    ]
+
+    private static let suggestionsSettings: [Setting] = [
+        .init(value: .group(.init(
+            footer: NSLocalizedString("SUGGESTIONS_TEXT"),
+            items: [
+                .init(
+                    key: AppSettings.suggestions.enabled.key,
+                    title: NSLocalizedString("ENABLE_SUGGESTIONS"),
+                    value: .toggle(.init())
+                )
+            ]
+        ))),
+        .init(value: .group(.init(items: [
+            .init(
+                key: AppSettings.suggestions.excludeNsfw.key,
+                title: NSLocalizedString("EXCLUDE_NSFW_FROM_SUGGESTIONS"),
+                value: .toggle(.init())
+            ),
+            .init(
+                key: AppSettings.suggestions.includeDisabledSources.key,
+                title: NSLocalizedString("INCLUDE_DISABLED_SOURCES"),
+                value: .toggle(.init())
+            ),
+            .init(
+                key: AppSettings.suggestions.notifications.key,
+                title: NSLocalizedString("SUGGESTION_NOTIFICATIONS"),
+                value: .toggle(.init())
+            ),
+            .init(
+                key: AppSettings.suggestions.excludedGenres.key,
+                title: NSLocalizedString("EXCLUDED_GENRES"),
+                value: .page(.init(items: []))
+            )
+        ])))
     ]
 
     private static let librarySettings: [Setting] = [
@@ -445,6 +488,11 @@ extension Settings {
                         NSLocalizedString("READER_BG_COLOR_BLACK")
                     ]
                 ))
+            ),
+            .init(
+                key: ColorCorrectionStore.pageKey,
+                title: NSLocalizedString("COLOR_CORRECTION"),
+                value: .page(.init(items: []))
             )
         ] + {
             if UIDevice.current.userInterfaceIdiom != .pad {
@@ -934,7 +982,7 @@ extension Settings {
                 value: .toggle(.init())
             )
         ]
-        if #available(iOS 26.0, *), !ProcessInfo.processInfo.isMacCatalystApp {
+        if !ProcessInfo.processInfo.isMacCatalystApp {
             baseItems.append(
                 .init(
                     key: AppSettings.downloads.background.key,

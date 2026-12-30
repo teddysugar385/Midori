@@ -17,6 +17,16 @@ class BrowseViewController: BaseTableViewController {
     private lazy var refreshControl = UIRefreshControl()
     private lazy var emptyStackView = EmptyPageStackView()
 
+    private lazy var forYouHeaderController: UIHostingController<ForYouBrowseHeader> = {
+        let controller = UIHostingController(
+            rootView: ForYouBrowseHeader { [weak self] in
+                self?.openForYou()
+            }
+        )
+        controller.view.backgroundColor = .clear
+        return controller
+    }()
+
     private var hasAppliedInitialSnapshot = false
 
     override var tableViewStyle: UITableView.Style {
@@ -73,6 +83,7 @@ class BrowseViewController: BaseTableViewController {
         tableView.backgroundColor = .systemBackground
         tableView.keyboardDismissMode = .onDrag
         tableView.allowsMultipleSelectionDuringEditing = true
+        tableView.tableHeaderView = forYouHeaderController.view
 
         refreshControl.addTarget(self, action: #selector(refreshSourceLists(_:)), for: .valueChanged)
         tableView.refreshControl = refreshControl
@@ -154,6 +165,28 @@ class BrowseViewController: BaseTableViewController {
                 await self.viewModel.loadPinnedSources()
                 self.updateDataSource()
             }
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard let header = tableView.tableHeaderView else { return }
+        let width = tableView.bounds.width
+        let height: CGFloat
+        if #available(iOS 16.0, *) {
+            height = forYouHeaderController.sizeThatFits(
+                in: CGSize(width: width, height: UIView.layoutFittingCompressedSize.height)
+            ).height
+        } else {
+            height = header.systemLayoutSizeFitting(
+                CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+                withHorizontalFittingPriority: .required,
+                verticalFittingPriority: .fittingSizeLevel
+            ).height
+        }
+        if height > 0, abs(header.frame.width - width) > 0.5 || abs(header.frame.height - height) > 0.5 {
+            header.frame = CGRect(x: 0, y: 0, width: width, height: height)
+            tableView.tableHeaderView = header
         }
     }
 
@@ -252,6 +285,15 @@ extension BrowseViewController {
             url: URL(string: "https://aidoku.app/help/guides/getting-started/#installing-a-source")!
         )
         present(safariViewController, animated: true)
+    }
+
+    @objc func openForYou() {
+        let path = NavigationCoordinator(rootViewController: nil)
+        let hostingController = UIHostingController(
+            rootView: ForYouView().environmentObject(path)
+        )
+        path.rootViewController = hostingController
+        navigationController?.pushViewController(hostingController, animated: true)
     }
 
     @objc func openMigrateSourcePage() {

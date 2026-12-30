@@ -44,7 +44,8 @@ actor BackupManager {
         "Logs",
         "Search",
         "Token",
-        "Dictionary"
+        "Dictionary",
+        "Suggestions"
     ]
 
     func save(backup: Backup, url: URL? = nil) throws {

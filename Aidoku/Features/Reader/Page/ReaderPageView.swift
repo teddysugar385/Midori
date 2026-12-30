@@ -56,10 +56,23 @@ class ReaderPageView: UIView {
     }
 
     private var completion: ((Bool) -> Void)?
+    private var imageLoadGeneration = 0
+    private var isShowingProgressivePreview = false
 
     // MARK: - Reload functionality properties
     private var currentPage: Page?
     private var currentImageRequest: ImageRequest?
+
+    // MARK: - Color correction properties
+    var mangaId: MangaIdentifier?
+    private var originalImage: UIImage?
+    private var currentGifData: Data?
+    private let colorCorrectionOverlay = ColorCorrectionOverlayView()
+    private var colorCorrectionSettings = ColorCorrectionSettings()
+    private var colorCorrectionUsesOverlay = false
+    private var colorCorrectionGeneration = 0
+    private var colorCorrectionRefreshTask: Task<Void, Never>?
+    private var colorCorrectionObservers: [NSObjectProtocol] = []
 
     init(temporaryPageStore: ReaderTemporaryPageStore) {
         self.temporaryPageStore = temporaryPageStore
@@ -79,6 +92,8 @@ class ReaderPageView: UIView {
 
     deinit {
         cancelDictionaryTextAnalysis()
+        colorCorrectionRefreshTask?.cancel()
+        colorCorrectionObservers.forEach { NotificationCenter.default.removeObserver($0) }
     }
 
     func configure() {
@@ -98,6 +113,10 @@ class ReaderPageView: UIView {
         imageView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(imageView)
 
+        colorCorrectionOverlay.translatesAutoresizingMaskIntoConstraints = false
+        colorCorrectionOverlay.isHidden = true
+        imageView.addSubview(colorCorrectionOverlay)
+
         dictionaryOverlayContainerView.translatesAutoresizingMaskIntoConstraints = false
         dictionaryOverlayContainerView.backgroundColor = .clear
         dictionaryOverlayContainerView.isUserInteractionEnabled = true
@@ -106,6 +125,25 @@ class ReaderPageView: UIView {
 
         imageWidthConstraint = imageView.widthAnchor.constraint(equalTo: widthAnchor)
         imageWidthConstraint?.isActive = true
+
+        colorCorrectionObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: .readerColorCorrection,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.scheduleColorCorrectionRefresh()
+            }
+        )
+        colorCorrectionObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: .NSProcessInfoPowerStateDidChange,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.scheduleColorCorrectionRefresh()
+            }
+        )
     }
 
     func constrain() {
@@ -123,7 +161,12 @@ class ReaderPageView: UIView {
             dictionaryOverlayContainerView.topAnchor.constraint(equalTo: imageView.topAnchor),
             dictionaryOverlayContainerView.leadingAnchor.constraint(equalTo: imageView.leadingAnchor),
             dictionaryOverlayContainerView.trailingAnchor.constraint(equalTo: imageView.trailingAnchor),
-            dictionaryOverlayContainerView.bottomAnchor.constraint(equalTo: imageView.bottomAnchor)
+            dictionaryOverlayContainerView.bottomAnchor.constraint(equalTo: imageView.bottomAnchor),
+
+            colorCorrectionOverlay.topAnchor.constraint(equalTo: imageView.topAnchor),
+            colorCorrectionOverlay.leadingAnchor.constraint(equalTo: imageView.leadingAnchor),
+            colorCorrectionOverlay.trailingAnchor.constraint(equalTo: imageView.trailingAnchor),
+            colorCorrectionOverlay.bottomAnchor.constraint(equalTo: imageView.bottomAnchor)
         ])
     }
 
@@ -133,6 +176,12 @@ class ReaderPageView: UIView {
         if needsDictionaryOverlayRender {
             renderDictionaryOverlaysIfNeeded()
         }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil, originalImage != nil else { return }
+        scheduleColorCorrectionRefresh()
     }
 }
 
@@ -157,7 +206,7 @@ extension ReaderPageView {
                     image = UpscaleProcessor().process(image) ?? image
                 }
             }
-            setPageImage(image)
+            await setPageImage(image)
             return true
         } else if let zipURL = page.zipURL, let url = URL(string: zipURL), let filePath = page.imageURL {
             return await setPageImage(zipURL: url, filePath: filePath)
@@ -174,16 +223,26 @@ extension ReaderPageView {
     }
 
     /// Creates the image request used to fetch a page image.
-    static func imageRequest(url: URL, context: PageContext? = nil, sourceKey: String? = nil) async -> ImageRequest {
+    static func imageRequest(
+        url: URL,
+        context: PageContext? = nil,
+        sourceKey: String? = nil,
+        priority: ImageRequest.Priority = .high
+    ) async -> ImageRequest {
         let source: AidokuRunner.Source? = if let sourceKey {
             await SourceManager.shared.source(for: sourceKey)
         } else {
             nil
         }
-        return await imageRequest(url: url, context: context, source: source)
+        return await imageRequest(url: url, context: context, source: source, priority: priority)
     }
 
-    static func imageRequest(url: URL, context: PageContext? = nil, source: AidokuRunner.Source?) async -> ImageRequest {
+    static func imageRequest(
+        url: URL,
+        context: PageContext? = nil,
+        source: AidokuRunner.Source?,
+        priority: ImageRequest.Priority = .high
+    ) async -> ImageRequest {
         let urlRequest = if !url.isFileURL, let source {
             await source.getModifiedImageRequest(url: url, context: context)
         } else {
@@ -213,6 +272,7 @@ extension ReaderPageView {
         return ImageRequest(
             urlRequest: urlRequest,
             processors: processors,
+            priority: priority,
             userInfo: [.processesKey: usePageProcessor]
         )
     }
@@ -264,11 +324,17 @@ extension ReaderPageView {
     }
 
     private func startImageTask(_ request: ImageRequest) async -> Bool {
+        imageLoadGeneration += 1
+        let generation = imageLoadGeneration
         imageTask = ImagePipeline.shared.loadImage(
             with: request,
-            progress: { [weak self] _, completed, total in
-                guard let self else { return }
-                self.progressView.setProgress(value: Float(completed) / Float(total), withAnimation: false)
+            progress: { [weak self] response, completed, total in
+                guard let self, generation == self.imageLoadGeneration else { return }
+                if let response, response.container.isPreview {
+                    self.showProgressivePreview(response.image)
+                } else if total > 0 {
+                    self.progressView.setProgress(value: Float(completed) / Float(total), withAnimation: false)
+                }
             },
             completion: { _ in }
         )
@@ -282,7 +348,7 @@ extension ReaderPageView {
             guard let response else {
                 return false
             }
-            setPageImage(response.image, gifData: response.container.type == .gif ? response.container.data : nil)
+            await setPageImage(response.image, gifData: response.container.type == .gif ? response.container.data : nil)
             completion?(true)
             return true
         } catch {
@@ -300,15 +366,27 @@ extension ReaderPageView {
                             result = nil
                     }
                     if let result {
-                        setPageImage(result.image, gifData: result.type == .gif ? result.data : nil)
+                        await setPageImage(result.image, gifData: result.type == .gif ? result.data : nil)
                         completion?(true)
                         return true
                     }
                 }
             }
+            if isShowingProgressivePreview {
+                await setPageImage(nil)
+            }
             completion?(false)
             return false
         }
+    }
+
+    /// Displays a partially downloaded page while the rest of its data arrives.
+    private func showProgressivePreview(_ image: UIImage) {
+        guard originalImage == nil else { return }
+        isShowingProgressivePreview = true
+        imageView.image = image
+        progressView.isHidden = true
+        fixImageSize()
     }
 
     func setPageImage(base64: String, key: Int) async -> Bool {
@@ -331,7 +409,7 @@ extension ReaderPageView {
 
         if ImagePipeline.shared.cache.containsCachedImage(for: request) {
             let imageContainer = ImagePipeline.shared.cache.cachedImage(for: request)
-            setPageImage(imageContainer?.image)
+            await setPageImage(imageContainer?.image)
             return true
         }
 
@@ -366,7 +444,7 @@ extension ReaderPageView {
         guard let image else { return false }
 
         ImagePipeline.shared.cache.storeCachedImage(ImageContainer(image: image), for: request)
-        setPageImage(image)
+        await setPageImage(image)
 
         return true
     }
@@ -434,6 +512,7 @@ extension ReaderPageView {
     func setPageText(text: String) {
         cancelDictionaryTextAnalysis()
         clearDictionaryOverlays()
+        resetColorCorrection()
         imageView.image = nil
         progressView.isHidden = true
 
@@ -469,14 +548,119 @@ extension ReaderPageView {
         }
     }
 
-    func setPageImage(_ image: UIImage?, gifData: Data? = nil) {
-        imageView.image = image
-        if let gifData {
-            imageView.animate(withGIFData: gifData)
+    func setPageImage(_ image: UIImage?, gifData: Data? = nil) async {
+        colorCorrectionRefreshTask?.cancel()
+        colorCorrectionRefreshTask = nil
+        colorCorrectionGeneration += 1
+        imageLoadGeneration += 1
+        isShowingProgressivePreview = false
+        originalImage = image
+        currentGifData = gifData
+        colorCorrectionSettings = ColorCorrectionSettings()
+        colorCorrectionUsesOverlay = false
+
+        guard let image else {
+            colorCorrectionOverlay.apply(settings: ColorCorrectionSettings())
+            imageView.image = nil
+            fixImageSize()
+            startLiveTextAnalysis()
+            scheduleDictionaryTextAnalysis()
+            return
         }
+
+        let settings = ColorCorrectionStore.effectiveSettings(for: mangaId)
+        let useOverlay = !settings.isDefault && (ProcessInfo.processInfo.isLowPowerModeEnabled || gifData != nil)
+        let shouldFilter = !settings.isDefault && !useOverlay
+        colorCorrectionSettings = settings
+        colorCorrectionUsesOverlay = useOverlay
+        let generation = colorCorrectionGeneration
+
+        if shouldFilter {
+            let rendered = await Task.detached(priority: .userInitiated) {
+                ColorCorrectionRenderer.shared.filteredImage(image, settings: settings)
+            }.value
+            guard generation == colorCorrectionGeneration, originalImage === image else { return }
+            colorCorrectionOverlay.apply(settings: ColorCorrectionSettings())
+            imageView.image = rendered
+        } else {
+            imageView.image = image
+            if let gifData {
+                imageView.animate(withGIFData: gifData)
+            }
+            colorCorrectionOverlay.apply(settings: useOverlay ? settings : ColorCorrectionSettings())
+        }
+
         fixImageSize()
         startLiveTextAnalysis()
         scheduleDictionaryTextAnalysis()
+    }
+}
+
+// MARK: - Color Correction
+extension ReaderPageView {
+    var currentImageForPreview: UIImage? {
+        imageView.image == nil ? nil : originalImage
+    }
+
+    func clearImage() {
+        resetColorCorrection()
+        imageView.image = nil
+    }
+
+    private func resetColorCorrection() {
+        colorCorrectionRefreshTask?.cancel()
+        colorCorrectionRefreshTask = nil
+        colorCorrectionGeneration += 1
+        imageLoadGeneration += 1
+        isShowingProgressivePreview = false
+        originalImage = nil
+        currentGifData = nil
+        colorCorrectionSettings = ColorCorrectionSettings()
+        colorCorrectionUsesOverlay = false
+        colorCorrectionOverlay.apply(settings: ColorCorrectionSettings())
+    }
+
+    private func scheduleColorCorrectionRefresh() {
+        colorCorrectionRefreshTask?.cancel()
+        colorCorrectionRefreshTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.refreshColorCorrection()
+        }
+    }
+
+    private func refreshColorCorrection() async {
+        guard window != nil, let originalImage else { return }
+        let settings = ColorCorrectionStore.effectiveSettings(for: mangaId)
+        let useOverlay = !settings.isDefault && (ProcessInfo.processInfo.isLowPowerModeEnabled || currentGifData != nil)
+        let shouldFilter = !settings.isDefault && !useOverlay
+        let settingsChanged = settings != colorCorrectionSettings
+        let overlayChanged = useOverlay != colorCorrectionUsesOverlay
+
+        guard settingsChanged || overlayChanged else {
+            colorCorrectionOverlay.apply(settings: useOverlay ? settings : ColorCorrectionSettings())
+            return
+        }
+
+        let wasShowingFilteredImage = !colorCorrectionSettings.isDefault && !colorCorrectionUsesOverlay
+        colorCorrectionSettings = settings
+        colorCorrectionUsesOverlay = useOverlay
+        colorCorrectionGeneration += 1
+        let generation = colorCorrectionGeneration
+
+        if shouldFilter {
+            let rendered = await Task.detached(priority: .userInitiated) {
+                ColorCorrectionRenderer.shared.filteredImage(originalImage, settings: settings)
+            }.value
+            guard generation == colorCorrectionGeneration, self.originalImage === originalImage else { return }
+            colorCorrectionOverlay.apply(settings: ColorCorrectionSettings())
+            imageView.image = rendered
+        } else {
+            colorCorrectionOverlay.apply(settings: useOverlay ? settings : ColorCorrectionSettings())
+            if wasShowingFilteredImage {
+                imageView.image = originalImage
+            }
+        }
     }
 }
 
@@ -612,7 +796,7 @@ extension ReaderPageView {
         clearCurrentImageCache()
 
         // Clear the current image to show loading state
-        imageView.image = nil
+        clearImage()
 
         // Reload the image using the original page data
         return await setPage(currentPage, sourceId: sourceId)
@@ -650,7 +834,7 @@ extension ReaderPageView {
 
     /// Splits the current image into left and right halves
     func splitImage() -> (left: UIImage, right: UIImage)? {
-        guard let image = imageView.image, let cgImage = image.cgImage else { return nil }
+        guard let image = originalImage ?? imageView.image, let cgImage = image.cgImage else { return nil }
         let splitX = CGFloat(cgImage.width) / 2
         let height = CGFloat(cgImage.height)
         guard

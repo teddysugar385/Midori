@@ -52,6 +52,9 @@ class ReaderPageViewController: BaseObservingViewController {
     }
 
     var page: Page?
+    var currentPageImage: UIImage? {
+        pageView?.currentImageForPreview
+    }
     private var pageSet = false
     private var didLoadPageSuccessfully = false
     private var sourceId: String?
@@ -78,7 +81,8 @@ class ReaderPageViewController: BaseObservingViewController {
     init(
         type: PageType,
         delegate: ReaderHoldingDelegate?,
-        temporaryPageStore: ReaderTemporaryPageStore? = nil
+        temporaryPageStore: ReaderTemporaryPageStore? = nil,
+        mangaId: MangaIdentifier? = nil
     ) {
         self.type = type
         self.delegate = delegate
@@ -93,6 +97,7 @@ class ReaderPageViewController: BaseObservingViewController {
                     fatalError("ReaderPageViewController with type page requires a temporary page store")
                 }
                 pageView = ReaderPageView(parent: self, temporaryPageStore: temporaryPageStore)
+                pageView?.mangaId = mangaId
         }
     }
 
@@ -265,7 +270,7 @@ class ReaderPageViewController: BaseObservingViewController {
     func clearPage() {
         page = nil
         pageSet = false
-        pageView?.imageView.image = nil
+        pageView?.clearImage()
         zoomView?.zoomEnabled = false
         imageAspectRatio = nil
     }

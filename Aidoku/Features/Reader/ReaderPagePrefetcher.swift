@@ -39,7 +39,14 @@ final class ReaderPagePrefetcher {
                 let url = URL(string: imageURL),
                 !url.isFileURL
             else { continue }
-            requests.append(await ReaderPageView.imageRequest(url: url, context: page.context, source: source))
+            requests.append(
+                await ReaderPageView.imageRequest(
+                    url: url,
+                    context: page.context,
+                    source: source,
+                    priority: .low
+                )
+            )
         }
 
         guard !requests.isEmpty, generation == self.generation else { return }

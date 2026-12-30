@@ -69,6 +69,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         contentHideView.removeFromSuperview()
 
         Task {
+            await DownloadManager.shared.resumeIfNeeded()
             await YearInReviewManager.shared.generateIfAvailable()
         }
     }
@@ -76,6 +77,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidEnterBackground(_ scene: UIScene) {
         if AppSettings.general.incognitoMode.get() {
             (scene as? UIWindowScene)?.windows.first?.addSubview(contentHideView)
+        }
+        Task {
+            await DownloadManager.shared.activateBackgroundExecution()
         }
     }
 

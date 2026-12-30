@@ -716,6 +716,15 @@ extension LibraryViewController {
         navigationController?.pushViewController(viewController, animated: true)
     }
 
+    @objc func openAutoFix() {
+        let manager = AutoFixManager.shared
+        if !manager.isScanning && manager.results.isEmpty {
+            manager.startScan()
+        }
+        let viewController = SwiftUINavigationViewController(rootView: AutoFixResultsView())
+        present(viewController, animated: true)
+    }
+
     @objc func removeSelectedFromLibrary() {
         let inCategory = viewModel.isInRealCategory
         let selectedItems = collectionView.indexPathsForSelectedItems ?? []
@@ -1111,6 +1120,13 @@ extension LibraryViewController {
             self.setEditing(true, animated: true)
         }
 
+        let autoFixAction = UIAction(
+            title: NSLocalizedString("AUTOFIX_LIBRARY"),
+            image: UIImage(systemName: "wand.and.stars")
+        ) { [weak self] _ in
+            self?.openAutoFix()
+        }
+
         let layoutActions = [
             UIAction(
                 title: NSLocalizedString("LAYOUT_GRID"),
@@ -1236,7 +1252,7 @@ extension LibraryViewController {
 
         moreBarButton.menu = UIMenu(
             children: [
-                UIMenu(options: .displayInline, children: [selectAction]),
+                UIMenu(options: .displayInline, children: [selectAction, autoFixAction]),
                 UIMenu(options: .displayInline, children: layoutActions),
                 UIMenu(options: .displayInline, children: [sortMenu, filterMenu])
             ]
@@ -1489,6 +1505,20 @@ extension LibraryViewController {
                 )
                 let viewController = SwiftUINavigationViewController(rootView: migrateView)
                 self.present(viewController, animated: true)
+            })
+
+            actions.append(UIAction(
+                title: NSLocalizedString("FIND_ALTERNATIVES"),
+                image: UIImage(systemName: "magnifyingglass")
+            ) { _ in
+                let identifiers = mangaInfo.map(\.id)
+                Task { @MainActor in
+                    let targets = await AlternativesManager.shared.loadLibraryTargets(identifiers: identifiers)
+                    guard !targets.isEmpty else { return }
+                    let view = FindAlternativesView(targets: targets)
+                    let viewController = SwiftUINavigationViewController(rootView: view)
+                    self.present(viewController, animated: true)
+                }
             })
 
             var bottomMenuChildren: [UIMenuElement] = []

@@ -13,6 +13,7 @@ import AidokuRunner
 protocol ReaderReaderDelegate: UIViewController {
     var readingMode: ReadingMode { get set }
     var delegate: ReaderHoldingDelegate? { get set }
+    var currentPageImage: UIImage? { get }
 
     func moveLeft()
     func moveRight()
@@ -24,6 +25,10 @@ protocol ReaderReaderDelegate: UIViewController {
 }
 
 extension ReaderReaderDelegate {
+    var currentPageImage: UIImage? {
+        nil
+    }
+
     func toggleOffset() {
         // do nothing by default
     }

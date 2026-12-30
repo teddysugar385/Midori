@@ -351,6 +351,10 @@
 "SELECT_CHAPTERS" = "Select Chapters";
 "SELECT_ALL" = "Select All";
 "DESELECT_ALL" = "Deselect All";
+"SELECT_RANGE" = "Select Range";
+"SELECT_UNREAD" = "Select Unread";
+"SELECT_DOWNLOADED" = "Select Downloaded";
+"SELECT_UNDOWNLOADED" = "Select Not Downloaded";
 "LINK_COPIED" = "Link Copied";
 "LINK_COPIED_TEXT" = "The link has been copied to the clipboard.";
 "SCANLATOR" = "Scanlator";
@@ -915,3 +919,64 @@
 "HOURS_TOTAL" = "hours total";
 "MINUTES_PER_DAY" = "minutes per day";
 "PERFECT" = "Perfect";
+
+// Suggestions
+"FOR_YOU" = "For You";
+"FOR_YOU_SUBTITLE" = "Personalized picks based on your reading";
+"SUGGESTIONS" = "Suggestions";
+"ENABLE_SUGGESTIONS" = "Enable Suggestions";
+"SUGGESTIONS_TEXT" = "Suggestions are built on this device from the tags in your library and recent history. Nothing is sent anywhere.";
+"EXCLUDE_NSFW_FROM_SUGGESTIONS" = "Exclude NSFW";
+"INCLUDE_DISABLED_SOURCES" = "Include Disabled Sources";
+"SUGGESTION_NOTIFICATIONS" = "Suggestion Notifications";
+"EXCLUDED_GENRES" = "Excluded Genres";
+"EXCLUDED_GENRES_TEXT" = "Genres you do not want to see in suggestions.";
+"EXCLUDED_GENRES_EMPTY" = "No genres found in your library or history yet. Add one with the plus button.";
+"ADD_GENRE" = "Add Genre";
+"ADD_GENRE_TEXT" = "Enter a genre name to exclude from suggestions.";
+"GENRE_NAME" = "Genre Name";
+"FOR_YOU_EMPTY_TITLE" = "Not Enough Reading History";
+"FOR_YOU_EMPTY_TEXT" = "Read a few manga or add some to your library to get personalized suggestions.";
+"FOR_YOU_DISABLED_TITLE" = "Suggestions Turned Off";
+"FOR_YOU_DISABLED_TEXT" = "Turn on suggestions in Settings to see your For You feed.";
+"FOR_YOU_NO_RESULTS_TITLE" = "No Suggestions Yet";
+"FOR_YOU_NO_RESULTS_TEXT" = "Try refreshing or adding more manga to your library.";
+"FOR_YOU_FILTER_EMPTY_TITLE" = "No Matches";
+"FOR_YOU_FILTER_EMPTY_TEXT" = "No suggestions match the selected filters.";
+"SUGGESTIONS_READY" = "Suggestions Ready";
+"SUGGESTIONS_READY_TEXT" = "%d new suggestions based on your reading";
+"SFW" = "SFW";
+"REFRESH" = "Refresh";
+
+// Alternatives & Auto-fix
+"FIND_ALTERNATIVES" = "Find Alternatives";
+"ALTERNATIVES" = "Alternatives";
+"ALTERNATIVES_SCORE" = "%d%% match";
+"ALTERNATIVES_SEARCHING" = "Searching sources…";
+"ALTERNATIVES_NONE" = "No alternatives found";
+"ALTERNATIVES_CONFIRM_TITLE" = "Replace Manga?";
+"ALTERNATIVES_CONFIRM_TEXT" = "Replace “%1$@” (%2$@) with “%3$@” (%4$@)? Your library and history will be updated while keeping your reading progress.";
+"REPLACE" = "Replace";
+"AUTOFIX_LIBRARY" = "Auto-fix Library";
+"AUTOFIX_SCANNING" = "Scanning library… %1$d of %2$d";
+"AUTOFIX_PREPARING" = "Preparing…";
+"AUTOFIX_FOUND" = "Possible Fixes";
+"AUTOFIX_NO_FIXES" = "No Fixes Needed";
+"AUTOFIX_NO_FIXES_TEXT" = "No broken or missing sources were found in your library.";
+"AUTOFIX_SOURCE_MISSING" = "Source missing";
+"AUTOFIX_SOURCE_FAILING" = "Source failing to load";
+"AUTOFIX_NOTIFICATION_TITLE" = "Auto-fix Suggestions Ready";
+"AUTOFIX_NOTIFICATION_BODY_ONE" = "Found 1 possible fix for your library.";
+"AUTOFIX_NOTIFICATION_BODY_MANY" = "Found %d possible fixes for your library.";
+
+// Reader color correction
+"COLOR_CORRECTION" = "Color Correction";
+"COLOR_CORRECTION_PREVIEW" = "Preview";
+"COLOR_CORRECTION_OVERRIDE" = "Override for This Manga";
+"COLOR_CORRECTION_OVERRIDE_TEXT" = "Adjustments apply to all manga unless overridden for this one.";
+"RESET_TO_GLOBAL" = "Reset to Global";
+"BRIGHTNESS" = "Brightness";
+"CONTRAST" = "Contrast";
+"INVERT_COLORS" = "Invert Colors";
+"GRAYSCALE" = "Grayscale";
+"WARM_BOOK_TINT" = "Warm Book Tint";

@@ -324,7 +324,8 @@ extension ReaderPagedViewController {
         let page = ReaderPageViewController(
             type: .page,
             delegate: delegate,
-            temporaryPageStore: viewModel.temporaryPageStore
+            temporaryPageStore: viewModel.temporaryPageStore,
+            mangaId: viewModel.manga.identifier
         )
         page.pageView?.imageView.addInteraction(UIContextMenuInteraction(delegate: self))
         if #available(iOS 18.0, *) {
@@ -848,6 +849,20 @@ extension ReaderPagedViewController {
 
 // MARK: - Reader Delegate
 extension ReaderPagedViewController: ReaderReaderDelegate {
+    var currentPageImage: UIImage? {
+        guard let viewController = pageViewController.viewControllers?.first else {
+            return nil
+        }
+        if let pageViewController = viewController as? ReaderPageViewController {
+            return pageViewController.currentPageImage
+        }
+        if let doublePageViewController = viewController as? ReaderDoublePageViewController {
+            return doublePageViewController.firstPageController.currentPageImage
+                ?? doublePageViewController.secondPageController.currentPageImage
+        }
+        return nil
+    }
+
     func moveLeft() {
         guard !isTransitioning else { return }
         if

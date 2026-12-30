@@ -8,6 +8,7 @@
 import AidokuRunner
 @preconcurrency import BackgroundTasks
 import Foundation
+import UIKit
 
 // stores queued and active downloads
 // creates a downloadtask for every source
@@ -21,10 +22,12 @@ actor DownloadQueue {
     private var progressBlocks: [ChapterIdentifier: (Int, Int) -> Void] = [:]
 
     private var paused = false
-    private var registeredTask = false
+    private var userPaused = false
     private var totalDownloads: Int = 0
     private var completedDownloads: Int = 0
     private var bgTask: ProgressReporting?
+    private var backgroundTaskRequestSubmitted = false
+    private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
     private var sendCancelNotification = true
 
     private static let taskIdentifier = (Bundle.main.bundleIdentifier ?? "") + ".download"
@@ -43,14 +46,19 @@ actor DownloadQueue {
 
         guard !queue.isEmpty else { return }
 
+        await initAndResumeTasks()
+        await activateBackgroundExecution()
+    }
+
+    /// Keep downloads running while the app is in the background.
+    func activateBackgroundExecution() async {
+        guard !queue.isEmpty, !paused, AppSettings.downloads.background.get() else { return }
+
+        await beginBackgroundTaskAssertion()
+
 #if !targetEnvironment(simulator)
-        if
-            bgTask == nil,
-            #available(iOS 26.0, *),
-            AppSettings.downloads.background.get(),
-            !ProcessInfo.processInfo.isMacCatalystApp
-        {
-            await register()
+        if #available(iOS 26.0, *), !ProcessInfo.processInfo.isMacCatalystApp {
+            guard bgTask == nil, !backgroundTaskRequestSubmitted else { return }
 
             let request = BGContinuedProcessingTaskRequest(
                 identifier: Self.taskIdentifier,
@@ -59,14 +67,12 @@ actor DownloadQueue {
             )
             do {
                 try await BGTaskScheduler.shared.submit(request: request)
-                return
+                backgroundTaskRequestSubmitted = true
             } catch {
                 LogManager.logger.error("Failed to start background downloading: \(error)")
             }
         }
 #endif
-
-        await initAndResumeTasks()
     }
 
     private func initAndResumeTasks() async {
@@ -81,23 +87,31 @@ actor DownloadQueue {
     }
 
     func resume() async {
-        paused = false
+        userPaused = false
+        await start()
+    }
 
-        if #available(iOS 26.0, *), AppSettings.downloads.background.get() {
-            if bgTask == nil {
-                await start()
-            }
+    /// Resume downloads that were only interrupted by the system or by the network, not by the user.
+    func resumeIfNeeded() async {
+        guard !queue.isEmpty, !userPaused else { return }
+        if AppSettings.downloads.downloadOnlyOnWifi.get(), Reachability.getConnectionType() != .wifi {
+            return
         }
-
-        await withTaskGroup(of: Void.self) { group in
-            for task in tasks.values {
-                group.addTask { await task.resume() }
-            }
+        if paused {
+            await resume()
+        } else {
+            await initAndResumeTasks()
+            await activateBackgroundExecution()
         }
     }
 
-    func pause() async {
+    func pause(userInitiated: Bool = true) async {
         paused = true
+        if userInitiated {
+            userPaused = true
+        }
+        await endBackgroundTaskAssertion()
+        cancelPendingBackgroundTaskRequest()
 
         if #available(iOS 26.0, *) {
             if let task = bgTask as? BGContinuedProcessingTask {
@@ -179,6 +193,7 @@ actor DownloadQueue {
         }
         NotificationCenter.default.post(name: .downloadsCancelled, object: chapters)
         saveQueueState()
+        await finishIfQueueEmpty()
     }
 
     func cancelDownloads(for manga: MangaIdentifier) async {
@@ -205,6 +220,7 @@ actor DownloadQueue {
         queue = [:]
         NotificationCenter.default.post(name: .downloadsCancelled, object: nil)
         saveQueueState()
+        await finishIfQueueEmpty()
     }
 
     // register callback for download progress change
@@ -221,6 +237,17 @@ actor DownloadQueue {
         UserDefaults.standard.set(queueData, forKey: "Data.downloadQueueState")
     }
 
+    private func restoreQueueState() {
+        guard
+            queue.isEmpty,
+            let queueData = UserDefaults.standard.data(forKey: "Data.downloadQueueState"),
+            let queueState = try? JSONDecoder().decode([String: [Download]].self, from: queueData)
+        else {
+            return
+        }
+        queue = queueState
+    }
+
     func loadQueueState() async {
         guard
             let queueData = UserDefaults.standard.data(forKey: "Data.downloadQueueState"),
@@ -229,7 +256,11 @@ actor DownloadQueue {
             return
         }
         queue = queueState
-        if !queue.isEmpty {
+        guard !queue.isEmpty else { return }
+        if AppSettings.downloads.downloadOnlyOnWifi.get(), Reachability.getConnectionType() != .wifi {
+            paused = true
+            NotificationCenter.default.post(name: .downloadsPaused, object: nil)
+        } else {
             await start()
         }
     }
@@ -255,40 +286,107 @@ extension DownloadQueue {
     }
 
 #if !targetEnvironment(simulator)
-    @available(iOS 26.0, *)
-    private func register() async {
-        guard !registeredTask else { return }
-        registeredTask = true
-
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.taskIdentifier, using: nil) { @Sendable [weak self] task in
-            guard let self, let task = task as? BGContinuedProcessingTask else { return }
-
-            task.expirationHandler = {
-                Task {
-                    await DownloadManager.shared.pauseDownloads()
-                    await self.setBackgroundTask(nil)
+    nonisolated static func registerBackgroundTaskHandler() {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: taskIdentifier, using: nil) { @Sendable task in
+            if #available(iOS 26.0, *), let task = task as? BGContinuedProcessingTask {
+                Task { @Sendable in
+                    await DownloadManager.shared.handleBackgroundTask(task)
                 }
+            } else {
                 task.setTaskCompleted(success: false)
-            }
-
-            Task { @Sendable in
-                await self.setBackgroundTask(task)
-                await self.initAndResumeTasks()
-
-                // wait until downloads complete
-                while true {
-                    if await self.queue.isEmpty {
-                        break
-                    }
-                }
-
-                await self.setBackgroundTask(nil)
-
-                task.setTaskCompleted(success: true)
             }
         }
     }
+
+    @available(iOS 26.0, *)
+    func handleBackgroundTask(_ task: BGContinuedProcessingTask) async {
+        restoreQueueState()
+        backgroundTaskRequestSubmitted = false
+        task.expirationHandler = { [weak self, weak task] in
+            guard let task else { return }
+            Task { @Sendable in
+                await self?.expireBackgroundTask(task)
+            }
+        }
+        setBackgroundTask(task)
+        await initAndResumeTasks()
+
+        // wait until downloads complete, pause, or are taken over by another task
+        while !queue.isEmpty, !paused, (bgTask as? BGContinuedProcessingTask) === task {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+
+        guard (bgTask as? BGContinuedProcessingTask) === task else { return }
+        task.expirationHandler = nil
+        setBackgroundTask(nil)
+        if queue.isEmpty {
+            await endBackgroundTaskAssertion()
+        }
+        task.setTaskCompleted(success: true)
+    }
+
+    @available(iOS 26.0, *)
+    private func expireBackgroundTask(_ task: BGContinuedProcessingTask) async {
+        guard (bgTask as? BGContinuedProcessingTask) === task else { return }
+        task.expirationHandler = nil
+        setBackgroundTask(nil)
+        await pause(userInitiated: false)
+        NotificationCenter.default.post(name: .downloadsPaused, object: nil)
+        task.setTaskCompleted(success: false)
+    }
 #endif
+
+    private func beginBackgroundTaskAssertion() async {
+        guard backgroundTaskId == .invalid else { return }
+        let id = await MainActor.run {
+            UIApplication.shared.beginBackgroundTask(withName: "AidokuDownloads") { [weak self] in
+                Task { @Sendable in
+                    await self?.backgroundTaskAssertionExpired()
+                }
+            }
+        }
+        if id != .invalid {
+            backgroundTaskId = id
+        }
+    }
+
+    private func backgroundTaskAssertionExpired() async {
+        let id = backgroundTaskId
+        backgroundTaskId = .invalid
+        if id != .invalid {
+            await MainActor.run {
+                UIApplication.shared.endBackgroundTask(id)
+            }
+        }
+        guard !paused else { return }
+        await pause(userInitiated: false)
+        NotificationCenter.default.post(name: .downloadsPaused, object: nil)
+    }
+
+    private func endBackgroundTaskAssertion() async {
+        let id = backgroundTaskId
+        guard id != .invalid else { return }
+        backgroundTaskId = .invalid
+        await MainActor.run {
+            UIApplication.shared.endBackgroundTask(id)
+        }
+    }
+
+    private func cancelPendingBackgroundTaskRequest() {
+#if !targetEnvironment(simulator)
+        guard backgroundTaskRequestSubmitted, bgTask == nil else { return }
+        backgroundTaskRequestSubmitted = false
+        if #available(iOS 26.0, *) {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.taskIdentifier)
+        }
+#endif
+    }
+
+    private func finishIfQueueEmpty() async {
+        guard queue.isEmpty else { return }
+        await endBackgroundTaskAssertion()
+        cancelPendingBackgroundTaskRequest()
+    }
 }
 
 // MARK: - Task Delegate
@@ -303,6 +401,7 @@ extension DownloadQueue: DownloadTaskDelegate {
         tasks.removeValue(forKey: task.id)
         queue.removeValue(forKey: task.id)
         saveQueueState()
+        await finishIfQueueEmpty()
     }
 
     func downloadFinished(download: Download) async {
