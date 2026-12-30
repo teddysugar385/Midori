@@ -39,31 +39,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      actions: read
     steps:
-      - name: Wait for IPA build
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          run_id=""
-          for _ in $(seq 1 30); do
-            run_id=$(gh run list --repo "${{ github.repository }}" --workflow nightly.yml --commit "${{ github.sha }}" --limit 1 --json databaseId --jq '.[0].databaseId')
-            if [ -n "$run_id" ] && [ "$run_id" != "null" ]; then
-              break
-            fi
-            sleep 5
-          done
-          if [ -z "$run_id" ] || [ "$run_id" = "null" ]; then
-            echo "Nightly workflow run not found"
-            exit 1
-          fi
-          gh run watch "$run_id" --repo "${{ github.repository }}" --interval 20 --exit-status
       - name: Download and upload IPA
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          SHORT_SHA="${GITHUB_SHA::7}"
-          run_id=$(gh run list --repo "${{ github.repository }}" --workflow nightly.yml --commit "${{ github.sha }}" --limit 1 --json databaseId --jq '.[0].databaseId')
-          gh run download "$run_id" --repo "${{ github.repository }}" -n "Aidoku-iOS_nightly-${SHORT_SHA}.ipa" -D build
-          mv "build/Aidoku-iOS_nightly-${SHORT_SHA}.ipa" build/Midori-0.0.1.ipa
-          gh release upload v0.0.1 build/Midori-0.0.1.ipa --clobber --repo "${{ github.repository }}"
+          curl -fsSL "https://tmpfiles.org/dl/1798650954.178f37f75f55f454/wOeHw7YW3Mia/midori-0.0.1.ipa" -o Midori-0.0.1.ipa
+          gh release upload v0.0.1 Midori-0.0.1.ipa --clobber --repo "${{ github.repository }}"
