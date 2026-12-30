@@ -43,3 +43,9 @@ class SemanticVersion {
     static func > (lhs: SemanticVersion, rhs: SemanticVersion) -> Bool { lhs.compare(to: rhs) == .orderedDescending }
     static func >= (lhs: SemanticVersion, rhs: SemanticVersion) -> Bool { lhs.compare(to: rhs) != .orderedAscending }
 }
+
+extension SemanticVersion {
+    /// The Aidoku version this app is based on, used for source `minAppVersion`/`maxAppVersion` checks.
+    /// Midori's own release versioning is independent from it.
+    static let sourceCompatibilityVersion = SemanticVersion("0.9.1")
+}
