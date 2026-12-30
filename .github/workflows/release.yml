@@ -1,48 +1,26 @@
 name: Release
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  build-ipa:
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Create 0.0.1 release
+      - name: Build unsigned IPA
+        run: |
+          xcodebuild -scheme "Aidoku" -configuration Release archive \
+            -archivePath build/Aidoku.xcarchive \
+            -skipPackagePluginValidation \
+            CODE_SIGN_IDENTITY= CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
+          mkdir Payload
+          cp -r build/Aidoku.xcarchive/Products/Applications/Aidoku.app Payload
+          zip -r Midori-0.0.1.ipa Payload
+      - name: Upload IPA to release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view v0.0.1 >/dev/null 2>&1; then
-            echo "Release v0.0.1 already exists"
-          else
-            gh release create v0.0.1 \
-              --title "Midori 0.0.1" \
-              --notes "Initial source release of Midori, based on Aidoku.
-
-          - For You recommendations feed
-          - Source alternatives and library auto-fix
-          - Reader color correction filters
-          - Faster downloads, background downloads, and improved chapter selection
-          - Image loading improvements for slow connections"
-          fi
-
-  publish-ipa:
-    needs: release
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download and upload IPA
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          curl -fsSL "https://tmpfiles.org/dl/1798650954.178f37f75f55f454/wOeHw7YW3Mia/midori-0.0.1.ipa" -o Midori-0.0.1.ipa
-          gh release upload v0.0.1 Midori-0.0.1.ipa --clobber --repo "${{ github.repository }}"
+        run: gh release upload v0.0.1 Midori-0.0.1.ipa --clobber --repo "${{ github.repository }}"
