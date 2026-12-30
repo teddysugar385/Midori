@@ -1,6 +1,6 @@
-# Aidoku
+# Midori
 
-A free and open source manga reading application for iOS, iPadOS, and macOS.
+A free and open source manga reading application for iOS, iPadOS, and macOS, based on [Aidoku](https://github.com/Aidoku/Aidoku).
 
 <p>
 	<img src="https://raw.githubusercontent.com/Aidoku/Website/refs/heads/main/static/images/library-noframe.png" width="25%" alt="Library">
